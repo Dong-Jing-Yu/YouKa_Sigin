@@ -1,138 +1,192 @@
-# hansilu.py
-import requests
+# YouKa.py
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
-BASE_URL = "https://xin01.hansilu.fun"
-CN_TZ = timezone(timedelta(hours=8))  # 固定北京时间，不依赖容器时区
+import requests
 
-FORM = "application/x-www-form-urlencoded"
-JSON = "application/json; charset=UTF-8"
+JK_BASE_URL = "http://jk.jsxmzl.com"
+SPP_BASE_URL = "https://spp.szxmzjshjz.com/api/mobile/index.php"
 
-def build_headers(token, content_type=None):
-    """所有接口共用的请求头，改版本号只需改这里"""
+APP_VERSION = "6.0.0"
+APP_VERSION_CODE = "600"
+DEFAULT_DEVICE_UUID = "cb1417bd91c2e1ce"
+CN_TZ = timezone(timedelta(hours=8))
+
+
+def build_headers(token, content_type=None, bearer=False):
+    """App 6.0.0 公共请求头, 主站用 token 头, 社区用 Bearer"""
     headers = {
-        "token": token,
-        "version": "5.0.7",
-        "version-code": "107",
-        "accept-encoding": "gzip",
-        "user-agent": "okhttp/4.11.0",
+        "user-agent": "OkHttp",
+        "version": APP_VERSION,
+        "version-code": APP_VERSION_CODE,
+        "iversison": "100",
+        "device-uuid": os.getenv("YOUKA_DEVICE_UUID", DEFAULT_DEVICE_UUID),
     }
+    if bearer:
+        headers["accept"] = "application/json"
+        headers["authorization"] = f"Bearer {token}"
+    else:
+        headers["token"] = token
     if content_type:
         headers["content-type"] = content_type
     return headers
 
-# ---------- 基础 API 函数 ----------
-def get_user_id(token):
-    url = f"{BASE_URL}/v2/api/user/home"
-    headers = build_headers(token)
-    resp = requests.post(url, headers=headers, timeout=10)
+
+def _json(resp):
     resp.raise_for_status()
-    data = resp.json()
-    if data.get("code") != 0:
-        raise Exception(f"获取用户ID失败: {data}")
-    return data["data"]["id"]
+    try:
+        return resp.json()
+    except ValueError:
+        raise Exception(f"接口返回非 JSON: HTTP {resp.status_code} {resp.text[:200]}")
+
+
+# ---------- 用户信息 ----------
+
+def get_user_home(token):
+    """POST /v2/api/user/home, 只凭 token 返回 id, 昵称, VIP 等"""
+    url = f"{JK_BASE_URL}/v2/api/user/home"
+    result = _json(requests.post(url, headers=build_headers(token), timeout=15))
+    if result.get("code") != 0:
+        raise Exception(f"获取用户信息失败: {result.get('msg') or result}")
+    return result.get("data") or {}
+
 
 def get_user_detail(token, uid):
-    url = f"{BASE_URL}/Api/User/getUserHome"
-    headers = build_headers(token, FORM)
+    """POST /Api/User/getUserHome, 用 uid 查邮箱, 等级, 积分, 经验等"""
+    url = f"{JK_BASE_URL}/Api/User/getUserHome"
     data = {"uid": uid, "fuid": uid}
-    resp = requests.post(url, headers=headers, data=data, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
+    result = _json(requests.post(url, headers=build_headers(token), data=data, timeout=15))
     if result.get("state", {}).get("code") != 0:
-        raise Exception(f"获取用户详情失败: {result}")
-    return result["data"]
+        raise Exception(f"获取用户详情失败: {result.get('state')}")
+    return (result.get("data") or {}).get("user") or {}
 
-def get_look_record(token, uid, app_type=0, page_size=10, page=1, type=0):
-    url = f"{BASE_URL}/Api/Home/getLookRecord"
-    headers = build_headers(token, FORM)
-    data = {
-        "uid": uid,
-        "app_type": app_type,
-        "pageSize": page_size,
-        "page": page,
-        "type": type,
-    }
-    resp = requests.post(url, headers=headers, data=data, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
-    if result.get("state", {}).get("code") != 0:
-        raise Exception(f"获取浏览记录失败: {result}")
-    return result
 
-def get_user_settings(token):
-    url = f"{BASE_URL}/v2/api/user/settings"
-    headers = build_headers(token)
-    resp = requests.get(url, headers=headers, timeout=10)
-    resp.raise_for_status()
-    data = resp.json()
-    if data.get("code") != 0:
-        raise Exception(f"获取用户设置失败: {data}")
-    return data["data"]
+def get_community_profile(token):
+    """GET /my/profile, 只凭 Bearer token 返回 uid, 邮箱, 社区等级等"""
+    url = f"{SPP_BASE_URL}/my/profile"
+    result = _json(requests.get(url, headers=build_headers(token, bearer=True), timeout=15))
+    if result.get("code") != 200:
+        raise Exception(f"获取社区资料失败: {result.get('message') or result}")
+    return result.get("data") or {}
 
-def set_user_settings(token, auth_token, chat_token, website_token):
-    url = f"{BASE_URL}/v2/api/user/settingsset"
-    headers = build_headers(token, JSON)
-    payload = {
-        "authToken": auth_token,
-        "chatToken": chat_token,
-        "websiteToken": website_token,
-    }
-    resp = requests.post(url, headers=headers, json=payload, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
-    if result.get("code") != 0:
-        raise Exception(f"更新用户设置失败: {result}")
-    return result
+
+# ---------- 主站签到 ----------
 
 def get_sign_in_date(token, uid):
-    url = f"{BASE_URL}/Api/Home/getSignInDate"
-    headers = build_headers(token, FORM)
-    data = {"uid": uid}
-    resp = requests.post(url, headers=headers, data=data, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
+    url = f"{JK_BASE_URL}/Api/Home/getSignInDate"
+    result = _json(requests.post(url, headers=build_headers(token), data={"uid": uid}, timeout=15))
     if result.get("state", {}).get("code") != 0:
-        raise Exception(f"获取签到日期失败: {result}")
-    return result.get("data", [])
+        raise Exception(f"获取签到日期失败: {result.get('state')}")
+    return result.get("data") or []
+
 
 def sign_in(token, uid):
-    url = f"{BASE_URL}/Api/Home/signIn"
-    headers = build_headers(token, FORM)
-    data = {"uid": uid}
-    resp = requests.post(url, headers=headers, data=data, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
+    url = f"{JK_BASE_URL}/Api/Home/signIn"
+    result = _json(requests.post(url, headers=build_headers(token), data={"uid": uid}, timeout=15))
     if result.get("state", {}).get("code") != 0:
-        raise Exception(f"签到失败: {result}")
-    return result.get("data", {})
+        raise Exception(f"签到失败: {result.get('state')}")
+    return result.get("data") or {}
+
 
 def get_sign_rules(token, type=10):
-    url = f"{BASE_URL}/Api/Public/pageContent"
-    headers = build_headers(token, FORM)
-    data = {"type": type}
-    resp = requests.post(url, headers=headers, data=data, timeout=10)
-    resp.raise_for_status()
-    result = resp.json()
+    url = f"{JK_BASE_URL}/Api/Public/pageContent"
+    result = _json(requests.post(url, headers=build_headers(token), data={"type": type}, timeout=15))
     if result.get("state", {}).get("code") != 0:
-        raise Exception(f"获取页面内容失败: {result}")
-    html_content = result.get("data", {}).get("content", "")
-    text = re.sub(r'<[^>]+>', ' ', html_content)
+        raise Exception(f"获取签到规则失败: {result.get('state')}")
+    html_content = (result.get("data") or {}).get("content", "")
+    text = re.sub(r"<[^>]+>", " ", html_content)
     rules = []
-    pattern = re.compile(r'连续签到\s*(\d+)\s*天奖励\s*(\d+)\s*([^\d\s，。；、,.;]+)')
+    pattern = re.compile(r"连续签到\s*(\d+)\s*天奖励\s*(\d+)\s*([^\d\s，。；、,.;]+)")
     for match in pattern.finditer(text):
         rules.append({"days": int(match.group(1)), "reward": f"{match.group(2)}{match.group(3)}"})
     return rules
 
+
+def do_main_sign_in(token, uid):
+    signed = set(get_sign_in_date(token, uid) or [])
+    now = datetime.now(CN_TZ)
+    today = now.strftime("%Y-%m-%d")
+
+    if today in signed:
+        reward = {"msg": "今日已签到"}
+    else:
+        reward = sign_in(token, uid) or {}
+        signed.add(today)
+
+    continuous = 0
+    check_date = now
+    while check_date.strftime("%Y-%m-%d") in signed:
+        continuous += 1
+        check_date -= timedelta(days=1)
+
+    return {
+        "sign_in_today": True,
+        "sign_in_reward": reward,
+        "total_sign_days": len(signed),
+        "continuous_days": continuous,
+    }
+
+
+# ---------- 社区签到 ----------
+
+def get_community_checkin_status(token):
+    url = f"{SPP_BASE_URL}/checkin/status"
+    result = _json(requests.get(url, headers=build_headers(token, bearer=True), timeout=15))
+    if result.get("code") != 200:
+        raise Exception(f"获取社区签到状态失败: {result.get('message') or result}")
+    return result.get("data") or {}
+
+
+def do_community_checkin(token):
+    status = get_community_checkin_status(token)
+
+    if status.get("checked_in"):
+        today = status.get("today") or {}
+        return {
+            "ok": True,
+            "already": True,
+            "msg": "今日已签到",
+            "reward": today.get("reward", 0),
+            "streak": status.get("streak", 0),
+            "total_days": status.get("total_days", 0),
+            "next_reward": status.get("next_reward", 0),
+        }
+
+    do_url = f"{SPP_BASE_URL}/checkin/do"
+    result = _json(
+        requests.post(
+            do_url,
+            headers=build_headers(token, content_type="application/json", bearer=True),
+            json={},
+            timeout=15,
+        )
+    )
+    if result.get("code") != 200:
+        raise Exception(f"社区签到失败: {result.get('message') or result}")
+    data = result.get("data") or {}
+    status = data.get("status") or {}
+    duplicate = bool(data.get("duplicate"))
+    return {
+        "ok": True,
+        "already": duplicate,
+        "msg": "今日已签到" if duplicate else "签到成功",
+        "reward": data.get("reward", 0),
+        "experience": data.get("awarded_experience", 0),
+        "streak": status.get("streak", 0),
+        "total_days": status.get("total_days", 0),
+        "next_reward": status.get("next_reward", 0),
+    }
+
+
 # ---------- 组合处理 ----------
+
 def process_user(token):
     result = {
         "token": token,
         "success": False,
         "uid": None,
         "user_info": {},
-        "settings": {},
         "sign_in_today": False,
         "sign_in_reward": {},
         "sign_rules": [],
@@ -140,57 +194,58 @@ def process_user(token):
         "continuous_days": 0,
         "next_reward_days": 0,
         "next_reward_info": "",
-        "error": None
+        "matched_reward_info": "",
+        "community": {},
+        "error": None,
     }
     try:
-        uid = get_user_id(token)
+        home = get_user_home(token)
+        profile = {}
+        try:
+            profile = get_community_profile(token)
+        except Exception as e:
+            print(f"⚠️ 社区资料获取失败: {e}")
+
+        uid = home.get("id") or profile.get("uid")
+        if not uid:
+            raise Exception("无法获取用户ID")
         result["uid"] = uid
 
-        # 先签到：后面的查询失败不会影响签到
-        signed_set = set(get_sign_in_date(token, uid) or [])
-        now = datetime.now(CN_TZ)
-        today = now.strftime("%Y-%m-%d")
+        # 先签主站, 后续查询失败不影响签到
+        result.update(do_main_sign_in(token, uid))
 
-        if today in signed_set:
-            result["sign_in_reward"] = {"msg": "今日已签到"}
-        else:
-            result["sign_in_reward"] = sign_in(token, uid) or {"msg": "签到成功（接口未返回奖励信息）"}
-            signed_set.add(today)
-        result["sign_in_today"] = True
-        result["total_sign_days"] = len(signed_set)
-
-        # 签到之后再统计连续天数，才能包含今天
-        continuous = 0
-        check_date = now
-        while check_date.strftime("%Y-%m-%d") in signed_set:
-            continuous += 1
-            check_date -= timedelta(days=1)
-        result["continuous_days"] = continuous
-
-        # 以下是附加信息，失败只提示，不算签到失败
+        # 用户详情放在签到之后, 经验值才是更新后的
         try:
-            user_info = get_user_detail(token, uid).get("user", {})
-            result["user_info"] = {
-                "nickname": user_info.get("name"),
-                "email": user_info.get("email"),
-                "phone": user_info.get("phone"),
-                "grade": user_info.get("grade_name"),
-                "integral": user_info.get("integral"),
-                "exp": user_info.get("exp"),
-            }
+            detail = get_user_detail(token, uid)
         except Exception as e:
-            print(f"⚠️ 用户信息获取失败: {e}")
+            print(f"⚠️ 用户详情获取失败: {e}")
+            detail = {}
 
+        community_level = (profile.get("community_level") or {}).get("name") or profile.get("community_level")
+        result["user_info"] = {
+            "nickname": detail.get("name") or home.get("nickname") or profile.get("username"),
+            "email": detail.get("email") or profile.get("email"),
+            "phone": detail.get("phone") or profile.get("phone"),
+            "grade": detail.get("grade_name"),
+            "integral": detail.get("integral", profile.get("integral")),
+            "exp": detail.get("exp"),
+            "community_level": community_level,
+        }
+
+        # 签到规则和下一个奖励
         try:
             rules = sorted(get_sign_rules(token), key=lambda x: x["days"])
             result["sign_rules"] = rules
-            next_reward = next((r for r in rules if r["days"] > continuous), None)
+            continuous = result["continuous_days"]
             matched = next((r for r in rules if r["days"] == continuous), None)
+            next_reward = next((r for r in rules if r["days"] > continuous), None)
+            if matched:
+                result["matched_reward_info"] = f"已获得连续签到 {continuous} 天奖励 ({matched['reward']})"
             if next_reward:
                 result["next_reward_days"] = next_reward["days"] - continuous
                 result["next_reward_info"] = f"奖励 {next_reward['reward']}"
             elif matched:
-                result["next_reward_info"] = f"已获得连续签到 {continuous} 天奖励（{matched['reward']}）"
+                result["next_reward_info"] = result["matched_reward_info"]
             elif rules:
                 result["next_reward_info"] = "已达成所有签到奖励"
             else:
@@ -198,6 +253,12 @@ def process_user(token):
         except Exception as e:
             result["next_reward_info"] = "签到规则获取失败"
             print(f"⚠️ 签到规则获取失败: {e}")
+
+        # 社区签到失败不影响主站签到结果
+        try:
+            result["community"] = do_community_checkin(token)
+        except Exception as e:
+            result["community"] = {"ok": False, "error": str(e)}
 
         result["success"] = True
     except Exception as e:

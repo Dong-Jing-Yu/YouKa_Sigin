@@ -5,6 +5,13 @@ new Env('游咔签到')
 import os
 import sys
 
+# Windows 本地运行时默认 GBK 编码, 遇到 emoji 会报 UnicodeEncodeError
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 from YouKa import process_user
 
 
@@ -22,7 +29,7 @@ def mask(value):
 
 
 def load_tokens():
-    tokens_env = os.getenv("HANXILU_TOKENS", "")
+    tokens_env = os.getenv("YOUKA_TOKENS", "")
     if tokens_env:
         # 支持换行、逗号、&（青龙同名变量的连接符）
         tokens = tokens_env.replace('\n', ',').replace('&', ',').split(',')
@@ -38,27 +45,54 @@ def format_result(res):
     if not res["success"]:
         return [f"❌ 处理失败: {res['error']}"]
 
-    info = res['user_info']
+    info = res.get('user_info') or {}
     lines = [
         f"用户ID: {res['uid']}",
+        f"昵称: {info.get('nickname') or '未知'}",
         f"联系方式: {mask(info.get('email') or info.get('phone'))}",
-        f"昵称: {info.get('nickname')}",
-        f"等级: {info.get('grade')}",
-        f"积分: {info.get('integral')}",
-        f"经验: {info.get('exp')}",
-        f"📅 当前连续签到天数：{res['continuous_days']} 天",
-        f"📋 最近签到序列长度：{res['total_sign_days']} 天",
     ]
-    if res['next_reward_days'] > 0:
-        lines.append(f"🎯 距离下一个奖励还差 {res['next_reward_days']} 天 → {res['next_reward_info']}")
+    if info.get('grade'):
+        lines.append(f"等级: {info['grade']}")
+    if info.get('integral') is not None:
+        lines.append(f"积分: {info['integral']}")
+    if info.get('exp') is not None:
+        lines.append(f"经验: {info['exp']}")
+
+    reward = res.get('sign_in_reward') or {}
+    if 'msg' in reward:
+        lines.append(f"主站签到: {reward['msg']}")
     else:
+        lines.append(
+            f"主站签到: 成功 (积分+{reward.get('integral', 0)}, "
+            f"经验+{reward.get('exp', 0)}, 优惠券+{reward.get('coupons', 0)})"
+        )
+
+    lines.append(f"📅 主站连续签到：{res['continuous_days']} 天")
+    if res.get('matched_reward_info'):
+        lines.append(f"🏅 {res['matched_reward_info']}")
+    if res['next_reward_days'] > 0:
+        lines.append(f"🎯 距离下一个奖励还差 {res['next_reward_days']} 天 -> {res['next_reward_info']}")
+    elif res.get('next_reward_info'):
         lines.append(f"🏆 {res['next_reward_info']}")
 
-    reward = res['sign_in_reward']
-    if 'msg' in reward:
-        lines.append(f"签到结果: {reward['msg']}")
+    community = res.get('community') or {}
+    if community.get('ok'):
+        if community.get('already'):
+            lines.append(
+                f"社区签到: 今日已签到 (连续 {community.get('streak', 0)} 天, "
+                f"累计 {community.get('total_days', 0)} 天)"
+            )
+        else:
+            lines.append(
+                f"社区签到: 成功, 奖励+{community.get('reward', 0)}, "
+                f"成长+{community.get('experience', 0)} (连续 {community.get('streak', 0)} 天, "
+                f"累计 {community.get('total_days', 0)} 天)"
+            )
     else:
-        lines.append(f"签到奖励: 积分+{reward.get('integral', 0)}, 经验+{reward.get('exp', 0)}, 优惠券+{reward.get('coupons', 0)}")
+        lines.append(f"社区签到: 失败 ({community.get('error') or '未知错误'})")
+
+    if info.get('community_level'):
+        lines.append(f"社区等级: {info['community_level']}")
     return lines
 
 
@@ -77,7 +111,7 @@ def notify(title, content):
 def main():
     tokens = load_tokens()
     if not tokens:
-        print("没有提供任何 token，请设置环境变量 HANXILU_TOKENS")
+        print("没有提供任何 token，请设置环境变量 YOUKA_TOKENS")
         return 1
 
     reports = []
