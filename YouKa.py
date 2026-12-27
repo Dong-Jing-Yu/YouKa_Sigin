@@ -1,6 +1,7 @@
 # YouKa.py
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -33,6 +34,19 @@ def build_headers(token, content_type=None, bearer=False):
     return headers
 
 
+def _request(method, url, retries=3, timeout=15, **kwargs):
+    """网络抖动时自动重试, 比如 connection reset / refused / 超时"""
+    last_error = None
+    for attempt in range(retries):
+        try:
+            return requests.request(method, url, timeout=timeout, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            last_error = e
+            if attempt < retries - 1:
+                time.sleep(2 * (attempt + 1))
+    raise last_error
+
+
 def _json(resp):
     resp.raise_for_status()
     try:
@@ -46,7 +60,7 @@ def _json(resp):
 def get_user_home(token):
     """POST /v2/api/user/home, 只凭 token 返回 id, 昵称, VIP 等"""
     url = f"{JK_BASE_URL}/v2/api/user/home"
-    result = _json(requests.post(url, headers=build_headers(token), timeout=15))
+    result = _json(_request("POST", url, headers=build_headers(token)))
     if result.get("code") != 0:
         raise Exception(f"获取用户信息失败: {result.get('msg') or result}")
     return result.get("data") or {}
@@ -56,7 +70,7 @@ def get_user_detail(token, uid):
     """POST /Api/User/getUserHome, 用 uid 查邮箱, 等级, 积分, 经验等"""
     url = f"{JK_BASE_URL}/Api/User/getUserHome"
     data = {"uid": uid, "fuid": uid}
-    result = _json(requests.post(url, headers=build_headers(token), data=data, timeout=15))
+    result = _json(_request("POST", url, headers=build_headers(token), data=data))
     if result.get("state", {}).get("code") != 0:
         raise Exception(f"获取用户详情失败: {result.get('state')}")
     return (result.get("data") or {}).get("user") or {}
@@ -65,7 +79,7 @@ def get_user_detail(token, uid):
 def get_community_profile(token):
     """GET /my/profile, 只凭 Bearer token 返回 uid, 邮箱, 社区等级等"""
     url = f"{SPP_BASE_URL}/my/profile"
-    result = _json(requests.get(url, headers=build_headers(token, bearer=True), timeout=15))
+    result = _json(_request("GET", url, headers=build_headers(token, bearer=True)))
     if result.get("code") != 200:
         raise Exception(f"获取社区资料失败: {result.get('message') or result}")
     return result.get("data") or {}
@@ -75,7 +89,7 @@ def get_community_profile(token):
 
 def get_sign_in_date(token, uid):
     url = f"{JK_BASE_URL}/Api/Home/getSignInDate"
-    result = _json(requests.post(url, headers=build_headers(token), data={"uid": uid}, timeout=15))
+    result = _json(_request("POST", url, headers=build_headers(token), data={"uid": uid}))
     if result.get("state", {}).get("code") != 0:
         raise Exception(f"获取签到日期失败: {result.get('state')}")
     return result.get("data") or []
@@ -83,7 +97,7 @@ def get_sign_in_date(token, uid):
 
 def sign_in(token, uid):
     url = f"{JK_BASE_URL}/Api/Home/signIn"
-    result = _json(requests.post(url, headers=build_headers(token), data={"uid": uid}, timeout=15))
+    result = _json(_request("POST", url, headers=build_headers(token), data={"uid": uid}))
     if result.get("state", {}).get("code") != 0:
         raise Exception(f"签到失败: {result.get('state')}")
     return result.get("data") or {}
@@ -91,7 +105,7 @@ def sign_in(token, uid):
 
 def get_sign_rules(token, type=10):
     url = f"{JK_BASE_URL}/Api/Public/pageContent"
-    result = _json(requests.post(url, headers=build_headers(token), data={"type": type}, timeout=15))
+    result = _json(_request("POST", url, headers=build_headers(token), data={"type": type}))
     if result.get("state", {}).get("code") != 0:
         raise Exception(f"获取签到规则失败: {result.get('state')}")
     html_content = (result.get("data") or {}).get("content", "")
@@ -132,7 +146,7 @@ def do_main_sign_in(token, uid):
 
 def get_community_checkin_status(token):
     url = f"{SPP_BASE_URL}/checkin/status"
-    result = _json(requests.get(url, headers=build_headers(token, bearer=True), timeout=15))
+    result = _json(_request("GET", url, headers=build_headers(token, bearer=True)))
     if result.get("code") != 200:
         raise Exception(f"获取社区签到状态失败: {result.get('message') or result}")
     return result.get("data") or {}
@@ -155,11 +169,11 @@ def do_community_checkin(token):
 
     do_url = f"{SPP_BASE_URL}/checkin/do"
     result = _json(
-        requests.post(
+        _request(
+            "POST",
             do_url,
             headers=build_headers(token, content_type="application/json", bearer=True),
             json={},
-            timeout=15,
         )
     )
     if result.get("code") != 200:
